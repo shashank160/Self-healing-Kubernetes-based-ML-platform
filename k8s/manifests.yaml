@@ -1,0 +1,372 @@
+# ============================================
+# Self-Healing MLOps Platform - All K8s Resources
+# ============================================
+# This single file contains:
+# - 4 CRDs (Custom Resource Definitions)
+# - Namespace + RBAC (ServiceAccount, ClusterRole, ClusterRoleBinding)
+# - MLflow Deployment + Service
+# - Inference Deployment + Service + ConfigMap
+# - API/Operator Deployment + Service
+# - Drift Detection CronJob
+
+---
+# 1. TRAININGJOB CRD
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: trainingjobs.mlops.io
+spec:
+  group: mlops.io
+  scope: Namespaced
+  names:
+    plural: trainingjobs
+    singular: trainingjob
+    kind: TrainingJob
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+
+---
+# 2. MLMODEL CRD
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: mlmodels.mlops.io
+spec:
+  group: mlops.io
+  scope: Namespaced
+  names:
+    plural: mlmodels
+    singular: mlmodel
+    kind: MLModel
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+
+---
+# 3. MODELDEPLOYMENT CRD
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: modeldeployments.mlops.io
+spec:
+  group: mlops.io
+  scope: Namespaced
+  names:
+    plural: modeldeployments
+    singular: modeldeployment
+    kind: ModelDeployment
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+
+---
+# 4. DRIFTDETECTOR CRD
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: driftdetectors.mlops.io
+spec:
+  group: mlops.io
+  scope: Namespaced
+  names:
+    plural: driftdetectors
+    singular: driftdetector
+    kind: DriftDetector
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+
+---
+# 5. NAMESPACE
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mlops
+
+---
+# 6. SERVICE ACCOUNT (for the operator)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mlops-operator
+  namespace: mlops
+
+---
+# 7. CLUSTER ROLE (full permissions for the operator)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mlops-operator
+rules:
+- apiGroups: ["*"]
+  resources: ["*"]
+  verbs: ["*"]
+
+---
+# 8. CLUSTER ROLE BINDING
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mlops-operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mlops-operator
+subjects:
+- kind: ServiceAccount
+  name: mlops-operator
+  namespace: mlops
+
+---
+# 9. MLFLOW DEPLOYMENT
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mlflow
+  namespace: mlops
+  labels:
+    app: mlflow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mlflow
+  template:
+    metadata:
+      labels:
+        app: mlflow
+    spec:
+      containers:
+      - name: mlflow
+        image: python:3.11-slim
+        command:
+        - sh
+        - -c
+        - "pip install --quiet mlflow==2.16.0 && mlflow server --host 0.0.0.0 --port 5000 --backend-store-uri sqlite:///mlflow/mlflow.db --default-artifact-root /mlflow/artifacts"
+        ports:
+        - containerPort: 5000
+        env:
+        - name: MLFLOW_BACKEND_STORE_URI
+          value: "sqlite:///mlflow/mlflow.db"
+        volumeMounts:
+        - name: mlflow-data
+          mountPath: /mlflow
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+      volumes:
+      - name: mlflow-data
+        emptyDir: {}
+
+---
+# 10. MLFLOW SERVICE
+apiVersion: v1
+kind: Service
+metadata:
+  name: mlflow
+  namespace: mlops
+spec:
+  selector:
+    app: mlflow
+  ports:
+  - port: 5000
+    targetPort: 5000
+
+---
+# 11. INFERENCE DEPLOYMENT (churn + iris)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: churn-inference
+  namespace: mlops
+  labels:
+    app: churn-inference
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: churn-inference
+  template:
+    metadata:
+      labels:
+        app: churn-inference
+    spec:
+      containers:
+      - name: inference
+        image: churn-inference:v1
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8080
+        volumeMounts:
+        - name: models
+          mountPath: /models
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 256Mi
+      volumes:
+      - name: models
+        hostPath:
+          path: /tmp/mlops-shared-data
+          type: DirectoryOrCreate
+---
+# 12. INFERENCE SERVICE
+apiVersion: v1
+kind: Service
+metadata:
+  name: churn-inference
+  namespace: mlops
+spec:
+  selector:
+    app: churn-inference
+  ports:
+  - port: 8080
+    targetPort: 8080
+
+---
+# 13. CONFIG MAP (holds the ONNX models)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: churn-models
+  namespace: mlops
+data:
+  churn.onnx: |
+    placeholder - will be populated by deploy.sh
+  iris.onnx: |
+    placeholder - will be populated by deploy.sh
+
+---
+# 14. API + OPERATOR DEPLOYMENT
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mlops-api
+  namespace: mlops
+  labels:
+    app: mlops-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mlops-api
+  template:
+    metadata:
+      labels:
+        app: mlops-api
+    spec:
+      serviceAccountName: mlops-operator
+      containers:
+      - name: api
+        image: mlops-api:v1
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8000
+        env:
+        - name: PYTHONPATH
+          value: /app
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        - name: artifacts
+          mountPath: /app/artifacts
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+      volumes:
+      - name: data
+        hostPath:
+          path: /tmp/mlops-shared-data
+          type: DirectoryOrCreate
+      - name: artifacts
+        hostPath:
+          path: /tmp/mlops-shared-data
+          type: DirectoryOrCreate
+---
+# 15. API + OPERATOR SERVICE
+apiVersion: v1
+kind: Service
+metadata:
+  name: mlops-api
+  namespace: mlops
+spec:
+  selector:
+    app: mlops-api
+  ports:
+  - port: 8000
+    targetPort: 8000
+
+---
+# 16. DRIFT DETECTION CRONJOB (runs every 5 minutes)
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: drift-checker
+  namespace: mlops
+spec:
+  schedule: "*/5 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: mlops-operator
+          containers:
+          - name: checker
+            image: mlops-api:v1
+            imagePullPolicy: Never
+            command:
+            - python
+            - /app/plat_operator/operator_drift.py
+            - /data/churn-baseline.pkl
+            - /data/drift/churn-current.csv
+            - "0.1"
+            - "0.25"
+            volumeMounts:
+            - name: data
+              mountPath: /data
+          volumes:
+          - name: data
+            hostPath:                  # Updated from emptyDir to hostPath
+              path: /tmp/mlops-shared-data
+              type: DirectoryOrCreate
