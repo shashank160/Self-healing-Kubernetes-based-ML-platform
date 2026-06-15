@@ -1,0 +1,21 @@
+replicaCount: 1
+
+operator:
+  namespace: default
+  image: mlops-operator:v1
+
+postgres:
+  database: mlops_metadata
+  user: mlops_user
+  password: mlops_password
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "100m"
+    limits:
+      memory: "256Mi"
+      cpu: "500m"
+
+canaryConfig:
+  trafficSplitA: 70
+  trafficSplitB: 30

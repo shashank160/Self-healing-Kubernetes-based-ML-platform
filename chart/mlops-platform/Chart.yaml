@@ -1,0 +1,6 @@
+apiVersion: v2
+name: mlops-platform
+description: A lightweight self-healing MLOps Control Plane substitution stack
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
