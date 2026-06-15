@@ -17,7 +17,7 @@ metadata:
 spec:
   replicas: 1
   selector:
-    mapLabels:
+    matchLabels:
       app: postgres
   template:
     metadata:
