@@ -1,0 +1,19 @@
+apiVersion: mlops.io/v1
+kind: ModelDeployment
+metadata:
+  name: churn-production-pipeline
+  namespace: default
+spec:
+  modelName: churn
+  activeVersion: "1.0.0"
+  canaryVersion: "2.0.0"
+  canaryTrafficPercent: 30
+---
+apiVersion: mlops.io/v1
+kind: DriftDetector
+metadata:
+  name: churn-drift-detector
+  namespace: default
+spec:
+  modelName: churn
+  autoRetrain: true
