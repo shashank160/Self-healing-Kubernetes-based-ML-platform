@@ -48,8 +48,10 @@ except config.ConfigException:
     config.load_kube_config()
 
 v1 = client.CoreV1Api()
+apps_v1 = client.AppsV1Api()
 batch_v1 = client.BatchV1Api()
 custom_api = client.CustomObjectsApi()
+autoscaling_v1 = client.AutoscalingV1Api()
 
 NAMESPACE = os.getenv("OPERATOR_NAMESPACE", "mlops")
 
@@ -203,11 +205,113 @@ def mlmodel_register(spec, name, namespace, **kwargs):
 def deployment_reconcile(spec, name, namespace, **kwargs):
     """
     Reconciles desired deployment state with actual state.
-    Handles canary versions, traffic splits, and phase transitions.
+    Dynamically spawns an isolated serving Deployment, Service, and 
+    HorizontalPodAutoscaler (HPA) to manage the model workload lifecycle.
     """
     active = spec.get("activeVersion", "1.0.0")
     canary = spec.get("canaryVersion")
     traffic = spec.get("canaryTrafficPercent", 0)
+    model_name = spec.get("modelName", name)
+    
+    svc_name = f"{model_name}-inference-service".lower()
+    dep_name = f"{model_name}-inference-deployment".lower()
+    hpa_name = f"{model_name}-inference-hpa".lower()
+
+    # 1. Define the serving Deployment manifest structure
+    deployment_manifest = {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {"name": dep_name, "namespace": NAMESPACE},
+        "spec": {
+            "replicas": 1,
+            "selector": {"matchLabels": {"app": dep_name}},
+            "template": {
+                "metadata": {"labels": {"app": dep_name, "model": model_name, "version": active}},
+                "spec": {
+                    "containers": [
+                        {
+                            "name": "inference-engine",
+                            "image": "churn-inference:v1",
+                            "imagePullPolicy": "Never",
+                            "ports": [{"containerPort": 8000}],
+                            "env": [
+                                {"name": "MODEL_NAME", "value": model_name},
+                                {"name": "ACTIVE_VERSION", "value": active}
+                            ],
+                            "resources": {
+                                "requests": {"cpu": "100m", "memory": "128Mi"},
+                                "limits": {"cpu": "300m", "memory": "256Mi"}
+                            }
+                        }
+                    ]
+                }
+            }
+        }
+    }
+
+    # 2. Define the corresponding Cluster Service entry point
+    service_manifest = {
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": {"name": svc_name, "namespace": NAMESPACE},
+        "spec": {
+            "ports": [{"port": 8000, "targetPort": 8000}],
+            "selector": {"app": dep_name}
+        }
+    }
+
+    # 3. Define the HorizontalPodAutoscaler targeting the workload deployment
+    hpa_manifest = {
+        "apiVersion": "autoscaling/v1",
+        "kind": "HorizontalPodAutoscaler",
+        "metadata": {"name": hpa_name, "namespace": NAMESPACE},
+        "spec": {
+            "scaleTargetRef": {
+                "apiVersion": "apps/v1",
+                "kind": "Deployment",
+                "name": dep_name
+            },
+            "minReplicas": 1,
+            "maxReplicas": 5,
+            "targetCPUUtilizationPercentage": 70
+        }
+    }
+
+    # Reconcile infrastructure layers sequentially
+    try:
+        # Reconcile Serving Deployment
+        try:
+            apps_v1.create_namespaced_deployment(NAMESPACE, deployment_manifest)
+            logger.info(f"Created serving Deployment: {dep_name}")
+        except client.ApiException as e:
+            if e.status == 409:
+                apps_v1.patch_namespaced_deployment(dep_name, NAMESPACE, deployment_manifest)
+                logger.info(f"Updated active serving Deployment: {dep_name}")
+            else:
+                raise
+
+        # Reconcile Core Service Cluster Port
+        try:
+            v1.create_namespaced_service(NAMESPACE, service_manifest)
+            logger.info(f"Created serving Cluster Service: {svc_name}")
+        except client.ApiException as e:
+            if e.status != 409:
+                raise
+
+        # Reconcile HorizontalPodAutoscaler Resource Policy
+        try:
+            autoscaling_v1.create_namespaced_horizontal_pod_autoscaler(NAMESPACE, hpa_manifest)
+            logger.info(f"Created model autoscaling tier policy: {hpa_name}")
+        except client.ApiException as e:
+            if e.status == 409:
+                autoscaling_v1.patch_namespaced_horizontal_pod_autoscaler(hpa_name, NAMESPACE, hpa_manifest)
+                logger.info(f"Updated dynamic auto-scaling policies: {hpa_name}")
+            else:
+                raise
+
+    except Exception as ex:
+        logger.error(f"Failed infrastructure lifecycle reconciliation loop sequence: {ex}")
+        return {"phase": "Failed", "message": str(ex)}
 
     phase = "CanaryEvaluating" if canary and traffic > 0 else "Active"
     return {
@@ -216,9 +320,8 @@ def deployment_reconcile(spec, name, namespace, **kwargs):
         "canaryVersion": canary,
         "canaryTrafficPercent": traffic,
         "readyReplicas": 1,
-        "message": f"v{active} active" + (f", canary v{canary}" if canary else ""),
+        "message": f"v{active} deployed dynamically with serving HPA policies active.",
     }
-
 
 @kopf.timer("mlops.io", "v1", "modeldeployments", interval=30.0)
 def canary_evaluator(spec, status, name, namespace, **kwargs):
