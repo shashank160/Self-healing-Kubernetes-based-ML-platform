@@ -1,0 +1,20 @@
+apiVersion: mlops.io/v1
+kind: ModelDeployment
+metadata:
+  name: churn-model-deployment
+  namespace: mlops
+spec:
+  modelName: churn
+  version: "1.0.0"
+  replicas: 2
+---
+apiVersion: mlops.io/v1
+kind: DriftDetector
+metadata:
+  name: churn-drift-detector
+  namespace: mlops
+spec:
+  modelName: churn
+  baselinePath: "/data/churn-baseline.pkl"
+  currentPath: "/data/drift/churn-current.csv"
+  checkInterval: 60

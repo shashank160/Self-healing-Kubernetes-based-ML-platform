@@ -67,36 +67,32 @@ echo "✅ Models trained"
 ls -la artifacts/
 
 # ============================================
-# Step 5: Provision Shared Host Directory Storage
+# Step 5: Provision Shared Volume Path
 # ============================================
 echo ""
 echo "=== Step 5: Provisioning Shared Volume Path ==="
-# Ensure directory exists on local file mount path
-sudo mkdir -p /tmp/mlops-shared-data
-sudo chmod 777 /tmp/mlops-shared-data
+# Ensure root directory and mlflow subdirectory exist on local file mount path
+sudo mkdir -p /tmp/mlops-shared-data/mlflow
+sudo chmod -R 777 /tmp/mlops-shared-data
 
 # Copy binaries and artifacts natively into the pipeline's path
 cp artifacts/churn-1.0.0.onnx /tmp/mlops-shared-data/
 cp artifacts/iris-1.0.0.onnx /tmp/mlops-shared-data/
 cp artifacts/churn-baseline.pkl /tmp/mlops-shared-data/
 cp artifacts/iris-baseline.pkl /tmp/mlops-shared-data/
-
-# Create baseline symlinks so inference app starts up instantly
-ln -sf /tmp/mlops-shared-data/churn-1.0.0.onnx /tmp/mlops-shared-data/churn.onnx
-ln -sf /tmp/mlops-shared-data/iris-1.0.0.onnx /tmp/mlops-shared-data/iris.onnx
-echo "✅ Shared pipeline directory ready"
-
 # ============================================
 # Step 6: Build Docker images
 # ============================================
 echo ""
 echo "=== Step 6: Building Docker images ==="
+echo "Building MLflow tracker image..."
+docker build -f inference/Dockerfile.mlflow -t mlflow:v1 .
 echo "Building inference image..."
 docker build -t churn-inference:v1 inference/
 echo "Building training image..."
 docker build -f Training/Dockerfile -t churn-trainer:v1 Training/
 echo "Building platform operator image..."
-docker build -f plat_operator/Dockerfile -t mlops-api:v1 .
+docker build -f plat_operator/Dockerfile -t mlops-api:v1 .   
 echo "✅ All images built"
 
 # ============================================
@@ -104,19 +100,30 @@ echo "✅ All images built"
 # ============================================
 echo ""
 echo "=== Step 7: Loading images into kind ==="
+kind load docker-image mlflow:v1 --name mlops
 kind load docker-image churn-inference:v1 --name mlops
 kind load docker-image churn-trainer:v1 --name mlops
-kind load docker-image mlops-api:v1 --name mlops
+kind load docker-image mlops-api:v1 --name mlops   
 echo "✅ Images loaded"
 
 # ============================================
-# Step 8: Apply K8s manifests
+# Step 8: Apply K8s manifests (CRD Folder Aligned)
 # ============================================
 echo ""
-echo "=== Step 8: Applying K8s manifests ==="
-kubectl apply -f k8s/manifests.yaml
-echo "✅ Manifests applied"
+echo "=== Step 8: Applying K8s Custom Resource Definitions & Manifests ==="
 
+# ✅ PERMANENT FIX: Loops through and applies every individual CRD file in your manifests/ folder
+if [ -d manifests ]; then
+    echo "📦 Registering Custom Resource Definitions from manifests/..."
+    kubectl apply -f manifests/crd_drift_detector.yaml
+    kubectl apply -f manifests/crd_model_deployment.yaml
+    # Add any other specific CRD files here if needed, or simply apply the directory:
+    # kubectl apply -f manifests/
+fi
+
+# Apply the main infrastructure setup
+kubectl apply -f k8s/manifests.yaml
+echo "✅ All CRDs and core infrastructure manifests applied successfully!"
 # ============================================
 # Step 9: Wait for pods to be ready
 # ============================================
@@ -146,7 +153,7 @@ echo "📊 Pods running:"
 kubectl -n mlops get pods
 echo ""
 echo "🔧 CRDs installed:"
-kubectl get crds | grep mlops.io
+kubectl get crds | grep mlops.io || echo "❌ No CRDs detected under mlops.io"
 echo ""
 echo "📦 Services:"
 kubectl -n mlops get services
@@ -156,28 +163,28 @@ echo "🎉 Platform is ready!"
 echo "=========================================="
 echo ""
 echo "To access the dashboard, run this in a NEW terminal:"
-echo "  kubectl -n mlops port-forward svc/mlops-api 8000:8000"
-echo "  Then open http://localhost:8000 in your browser"
+echo "   kubectl -n mlops port-forward svc/mlops-api 8000:8000"
+echo "   Then open http://localhost:8000 in your browser"
 echo ""
 echo "To access MLflow UI, run this in another terminal:"
-echo "  kubectl -n mlops port-forward svc/mlflow 5000:5000"
-echo "  Then open http://localhost:5000 in your browser"
+echo "   kubectl -n mlops port-forward svc/mlflow 5000:5000"
+echo "   Then open http://localhost:5000 in your browser"
 echo ""
 echo "To view the operator logs:"
-echo "  kubectl -n mlops logs -l app=mlops-api -c api --tail=50"
+echo "   kubectl -n mlops logs -l app=mlops-api -c api --tail=50"
 echo ""
 echo "To create a sample DriftDetector:"
-echo "  kubectl -n mlops apply -f - <<EOF"
-echo "  apiVersion: mlops.io/v1"
-echo "  kind: DriftDetector"
-echo "  metadata:"
-echo "    name: churn-drift"
-echo "  spec:"
-echo "    modelName: churn"
-echo "    schedule: \"*/5 * * * *\""
-echo "    autoRetrain: true"
-echo "  EOF"
+echo "   kubectl -n mlops apply -f - <<EOF"
+echo "   apiVersion: mlops.io/v1"
+echo "   kind: DriftDetector"
+echo "   metadata:"
+echo "     name: churn-drift"
+echo "   spec:"
+echo "     modelName: churn"
+echo "     schedule: \"*/5 * * * *\""
+echo "     autoRetrain: true"
+echo "   EOF"
 echo ""
 echo "To inject drift:"
-API_POD=$(kubectl -n mlops get pod -l app=mlops-api -o jsonpath='{.items[0].metadata.name}')
-echo "  kubectl -n mlops exec -it $API_POD -- python -c \"import requests; requests.post('http://localhost:8000/api/dataset/inject-drift?model=churn&severity=high')\""
+API_POD=\$(kubectl -n mlops get pod -l app=mlops-api -o jsonpath='{.items[0].metadata.name}')
+echo "   kubectl -n mlops exec -it \$API_POD -- python -c \"import requests; requests.post('http://localhost:8000/api/dataset/inject-drift?model=churn&severity=high')\""

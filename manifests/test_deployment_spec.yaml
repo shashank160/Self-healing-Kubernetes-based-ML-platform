@@ -1,19 +1,21 @@
 apiVersion: mlops.io/v1
-kind: ModelDeployment
+kind: ABExperiment
 metadata:
-  name: churn-production-pipeline
-  namespace: default
+  name: churn-ab-test
+  namespace: mlops
 spec:
   modelName: churn
-  activeVersion: "1.0.0"
-  canaryVersion: "2.0.0"
-  canaryTrafficPercent: 30
+  variantA: "1.0.0"
+  variantB: "2.0.0"
+  trafficSplitA: 70
 ---
 apiVersion: mlops.io/v1
-kind: DriftDetector
+kind: RetrainingPolicy
 metadata:
-  name: churn-drift-detector
-  namespace: default
+  name: churn-retrain-policy
+  namespace: mlops
 spec:
   modelName: churn
   autoRetrain: true
+  warningThreshold: 0.1
+  criticalThreshold: 0.25

@@ -6,11 +6,13 @@ import os
 import json
 import time
 import logging
+import math
 import subprocess
 from datetime import datetime
 
 import kopf
 from kubernetes import client, config
+import pg8000.dbapi
 
 # ============================================
 # Setup
@@ -34,10 +36,52 @@ autoscaling_v1 = client.AutoscalingV1Api()
 
 NAMESPACE = os.getenv("OPERATOR_NAMESPACE", "mlops")
 
+# Relational configurations for statistical log scraping
+DB_HOST = os.getenv("DB_HOST", "postgres")
+DB_USER = "mlops_user"
+DB_PASS = "mlops_password"
+DB_NAME = "mlops_metadata"
+
 
 # ============================================
 # TrainingJob Controller (Multi-Step DAG Engine)
 # ============================================
+
+def auto_trigger_canary(model_name, new_version, current_stable_version="1.0.0"):
+    """Tells the cluster to start an A/B canary split test automatically."""
+    try:
+        canary_manifest = {
+            "apiVersion": "mlops.io/v1",
+            "kind": "ModelDeployment",
+            "metadata": {
+                "name": f"{model_name}-deployment".lower(), 
+                "namespace": NAMESPACE
+            },
+            "spec": {
+                "modelName": model_name,
+                "activeVersion": current_stable_version,
+                "canaryVersion": new_version,
+                "canaryTrafficPercent": 10  # Automatically start routing 10% traffic
+            }
+        }
+        
+        try:
+            custom_api.patch_namespaced_custom_object(
+                group="mlops.io", version="v1", namespace=NAMESPACE,
+                plural="modeldeployments", name=f"{model_name}-deployment".lower(), body=canary_manifest
+            )
+            logger.info(f"Successfully patched Canary split for model: {model_name} to {new_version}")
+        except client.exceptions.ApiException as e:
+            if e.status == 404:
+                custom_api.create_namespaced_custom_object(
+                    group="mlops.io", version="v1", namespace=NAMESPACE,
+                    plural="modeldeployments", body=canary_manifest
+                )
+                logger.info(f"Created fresh ModelDeployment for model: {model_name}")
+    except Exception as ex:
+        logger.error(f"Automation failed: {ex}")
+
+
 def create_pipeline_step_job(name, model, step_name, args):
     """Utility to spawn a targeted batch job for a specific DAG task node."""
     job_identifier = f"job-{name}-{step_name}".lower()
@@ -65,7 +109,7 @@ def create_pipeline_step_job(name, model, step_name, args):
                                 {"name": "MLFLOW_TRACKING_URI", "value": "http://mlflow.mlops.svc.cluster.local:5000"},
                                 {"name": "CURRENT_DAG_STEP", "value": step_name}
                             ],
-                            "volumeMounts": [{"name": "artifacts", "mountPath": "/app/artifacts"}],
+                            "volumeMounts": [{"name": "artifacts", "mountPath": "/data"}],
                         }
                     ],
                     "volumes": [{"name": "artifacts", "hostPath": {"path": "/tmp/mlops-shared-data", "type": "DirectoryOrCreate"}}],
@@ -76,15 +120,16 @@ def create_pipeline_step_job(name, model, step_name, args):
     batch_v1.create_namespaced_job(NAMESPACE, job_manifest)
     logger.info(f"[DAG] Spawned Step Job Node: {job_identifier}")
 
+
 @kopf.on.create("mlops.io", "v1", "trainingjobs")
 def trainingjob_created(spec, name, namespace, **kwargs):
     """Starts the DAG by spawning Step 1: DataPull."""
     model = spec.get("modelName", "churn")
     version = spec.get("targetVersion", "2.0.0")
     
-    # Init pipeline execution sequence at the first analytical node
     step_name = "datapull"
-    args = [model, "extract", version]
+    train_mode = "retrain" if spec.get("triggeredBy") == "drift" else "train"
+    args = [model, train_mode, version]
     
     try:
         create_pipeline_step_job(name, model, step_name, args)
@@ -105,7 +150,6 @@ def trainingjob_watch(spec, status, name, namespace, patch, **kwargs):
     """Monitors running pipeline nodes and dynamically schedules successive nodes."""
     status = status or {}
     
-    # 🕵️‍♂️ Fallback check: look at root level, or dig into the nested kopf handler block
     created_sub_status = status.get("trainingjob_created", {})
     phase = status.get("phase") or created_sub_status.get("phase")
     current_step = status.get("currentStep") or created_sub_status.get("currentStep")
@@ -131,33 +175,43 @@ def trainingjob_watch(spec, status, name, namespace, patch, **kwargs):
         return
 
     if job.status.succeeded:
-        # Step 1 Finished -> Trigger Step 2: Train
         if current_step == "datapull":
             next_step = "train"
             next_args = [model, "train", version]
             create_pipeline_step_job(name, model, next_step, next_args)
             
-            # ✨ Force-preserve both phase and step properties across state machine ticks
             patch.status["phase"] = "Running"
             patch.status["currentStep"] = "train"
             patch.status["message"] = "Step 1 complete. Chaining Step 2 (train) Node."
             logger.info(f"[DAG] Step 1 complete. Transitioning {name} to train step.")
 
-        # Step 2 Finished -> Trigger Step 3: Evaluate
-        elif current_step == "train":
-            next_step = "evaluate"
-            next_args = [model, "evaluate", version]
-            create_pipeline_step_job(name, model, next_step, next_args)
-            
-            # ✨ Force-preserve across state machine ticks
-            patch.status["phase"] = "Running"
-            patch.status["currentStep"] = "evaluate"
-            patch.status["message"] = "Step 2 complete. Chaining Step 3 (evaluate) Node."
-            logger.info(f"[DAG] Step 2 complete. Transitioning {name} to evaluate step.")
-
-        # Step 3 Finished -> Complete DAG Pipeline
         elif current_step == "evaluate":
-            accuracy = 0.82
+            # 1. Read historical best accuracy from the shared volume
+            best_historical_accuracy = 0.80  # Default floor
+            meta_path = "/data/churn-metadata.json"
+            
+            if os.path.exists(meta_path):
+                try:
+                    with open(meta_path, "r") as f:
+                        meta = json.load(f)
+                        best_historical_accuracy = float(meta.get("accuracy", 0.80))
+                except Exception as e:
+                    logger.warning(f"Could not read metadata: {e}")
+
+            # 2. Compare against threshold AND the historical champion
+            threshold = float(spec.get("qualityGate", {}).get("minAccuracy", 0.80))
+            
+            if accuracy < threshold or accuracy < best_historical_accuracy:
+                patch.status["phase"] = "Failed"
+                patch.status["currentStep"] = "evaluate"
+                patch.status["accuracy"] = accuracy
+                patch.status["message"] = f"Rejected: Accuracy {accuracy:.2%} is below threshold ({threshold:.2%}) or historical best ({best_historical_accuracy:.2%})"
+                logger.error(f"[DAG] Quality gate failure: model performance regression.")
+                return
+
+            # 3. If passed, trigger canary
+            auto_trigger_canary(model_name=model, new_version=f"v{version}")
+
             patch.status["phase"] = "Succeeded"
             patch.status["currentStep"] = "complete"
             patch.status["accuracy"] = accuracy
@@ -186,7 +240,6 @@ def mlmodel_register(spec, name, namespace, **kwargs):
 @kopf.on.create("mlops.io", "v1", "modeldeployments")
 @kopf.on.update("mlops.io", "v1", "modeldeployments")
 def deployment_reconcile(spec, name, namespace, **kwargs):
-    """Dynamically scales and creates model engines backed by targeted HPAs."""
     active = spec.get("activeVersion", "1.0.0")
     canary = spec.get("canaryVersion")
     traffic = spec.get("canaryTrafficPercent", 0)
@@ -214,7 +267,8 @@ def deployment_reconcile(spec, name, namespace, **kwargs):
                             "ports": [{"containerPort": 8080}],
                             "env": [
                                 {"name": "MODEL_NAME", "value": model_name},
-                                {"name": "ACTIVE_VERSION", "value": active}
+                                {"name": "ACTIVE_VERSION", "value": active},
+                                {"name": "DB_HOST", "value": DB_HOST}
                             ],
                             "volumeMounts": [
                                 {"name": "models", "mountPath": "/models"},
@@ -289,35 +343,95 @@ def deployment_reconcile(spec, name, namespace, **kwargs):
         "message": f"v{active} reconciled with operational scaling metrics.",
     }
 
+
+def _two_proportion_ztest(s1, n1, s2, n2):
+    if n1 == 0 or n2 == 0:
+        return 1.0, 0.0
+    p1, p2 = s1 / n1, s2 / n2
+    p_pool = (s1 + s2) / (n1 + n2)
+    se = math.sqrt(p_pool * (1 - p_pool) * (1 / n1 + 1 / n2))
+    if se == 0:
+        return 1.0, p1 - p2
+    z = (p1 - p2) / se
+    p = 2 * (1 - 0.5 * (1 + math.erf(abs(z) / math.sqrt(2))))
+    return p, p1 - p2
+
+
 @kopf.timer("mlops.io", "v1", "modeldeployments", interval=30.0)
 def canary_evaluator(spec, status, name, namespace, **kwargs):
     status = status or {}
     canary = status.get("canaryVersion")
-    if not canary: return
-
+    if not canary:
+        return {}
     active_version = status.get("activeVersion", "1.0.0")
     model_name = spec.get("modelName", name)
-    logger.info(f"Evaluating {name}: Champion (v{active_version}) vs Canary (v{canary})")
-    
-   # ✨ SAFE SELF-HEALING HOOK: Truncate instead of delete to prevent file descriptor crashes
-    # ✨ CORRECTED LOGIC: Reset with headers instead of erasing blindly
-    drift_file = f"/data/drift/{model_name}-current.csv"
+    traffic = int(spec.get("canaryTrafficPercent", 10))
+
+    traffic_config_path = "/data/drift/routing-config.json"
     try:
-        if os.path.exists(drift_file):
-            # Write just the empty schema headers so Pandas doesn't crash or return empty layouts
-            headers = "tenure,MonthlyCharges,TotalCharges,SeniorCitizen\n"
-            with open(drift_file, "w") as f:
-                f.write(headers)
-            logger.info(f"[Healer] Reset production stream to a clean slate schema for {model_name}")
+        os.makedirs(os.path.dirname(traffic_config_path), exist_ok=True)
+        with open(traffic_config_path, "w") as f:
+            json.dump({
+                "modelName": model_name,
+                "canaryVersion": canary,
+                "canaryTrafficPercent": traffic,
+            }, f)
     except Exception as e:
-        logger.error(f"[Healer] Failed to rotate logging tracks: {e}")
+        logger.warning(f"routing config write failed: {e}")
+
+    base_succ = base_n = cand_succ = cand_n = 0
+    try:
+        conn = pg8000.dbapi.connect(host=DB_HOST, user=DB_USER, password=DB_PASS, database=DB_NAME, port=5432)
+        cursor = conn.cursor()
+        cursor.execute("SELECT version, prediction, probability FROM predictions_log WHERE model_name = :1", [model_name])
+        rows = cursor.fetchall()
+        conn.close()
+
+        for row in rows:
+            v, pred, prob = row[0], int(row[1]), float(row[2])
+            is_success = (pred == 1 and prob > 0.5) or (pred == 0 and prob <= 0.5)
+            
+            if v == canary:
+                cand_n += 1
+                if is_success: cand_succ += 1
+            elif v == active_version:
+                base_n += 1
+                if is_success: base_succ += 1
+    except Exception as e:
+        logger.warning(f"[Canary-Eval DB Error] {e}")
+
+    min_n = 50
+    if base_n < min_n or cand_n < min_n:
+        return {
+            "phase": "CanaryEvaluating",
+            "activeVersion": active_version,
+            "canaryVersion": canary,
+            "canaryTrafficPercent": traffic,
+            "samplesBaseline": base_n,
+            "samplesCandidate": cand_n,
+            "message": f"Collecting metrics inside DB: {base_n}/{min_n} baseline, {cand_n}/{min_n} candidate.",
+        }
+
+    p_value, delta = _two_proportion_ztest(base_succ, base_n, cand_succ, cand_n)
+    if abs(delta) >= 0.02 and p_value < 0.05 and delta > 0:
+        with open(traffic_config_path, "w") as f:
+            json.dump({"modelName": model_name, "canaryVersion": canary, "canaryTrafficPercent": 100}, f)
+        return {
+            "phase": "Promoted",
+            "activeVersion": canary,
+            "canaryVersion": None,
+            "canaryTrafficPercent": 100,
+            "message": f"Promoted v{canary} via DB metrics: delta={delta:.3f} p={p_value:.4f}",
+        }
 
     return {
-        "phase": "Promoted",
-        "activeVersion": canary,
-        "canaryVersion": None,
-        "message": f"Promoted v{canary} and cleared validation drift metrics.",
+        "phase": "CanaryEvaluating",
+        "activeVersion": active_version,
+        "canaryVersion": canary,
+        "canaryTrafficPercent": traffic,
+        "message": f"Evaluating variations in DB: delta={delta:.3f} p={p_value:.4f}",
     }
+
 
 # ============================================
 # DriftDetector Controller (Self-Healing Trigger)
@@ -325,6 +439,7 @@ def canary_evaluator(spec, status, name, namespace, **kwargs):
 @kopf.on.create("mlops.io", "v1", "driftdetectors")
 def driftdetector_create(spec, name, namespace, **kwargs):
     return {"lastRun": None, "maxSeverity": "none", "maxScore": 0.0, "features": {}}
+
 
 @kopf.timer("mlops.io", "v1", "driftdetectors", interval=60.0)
 def drift_check(spec, status, name, namespace, **kwargs):
@@ -338,17 +453,17 @@ def drift_check(spec, status, name, namespace, **kwargs):
                 "python3",
                 "/app/plat_operator/operator_drift.py",
                 f"/data/{model}-baseline.pkl",
-                "/data/mlops.db",                  # <-- READ DIRECTLY FROM THE SECURE STORE
                 "0.1",
                 "0.25",
             ],
             capture_output=True, text=True, timeout=30,
         )
         drift_result = {"maxSeverity": "none", "maxScore": 0.0, "features": {}}
-        for line in result.stdout.split("\n"):
-            if line.startswith("DRIFT_RESULT="):
-                drift_result = json.loads(line.split("=", 1)[1])
-                break
+        if result.stdout:
+            for line in result.stdout.split("\n"):
+                if line.startswith("DRIFT_RESULT="):
+                    drift_result = json.loads(line.split("=", 1)[1])
+                    break
     except Exception as e:
         logger.error(f"Drift engine error: {e}")
         return {"lastRun": datetime.utcnow().isoformat() + "Z", "maxSeverity": "error", "message": str(e)}
@@ -360,6 +475,18 @@ def drift_check(spec, status, name, namespace, **kwargs):
         "maxScore": drift_result.get("maxScore", 0),
         "features": drift_result.get("features", {}),
     }
+
+    try:
+        os.makedirs("/data/drift", exist_ok=True)
+        with open("/data/drift/drift_history.jsonl", "a") as f:
+            f.write(json.dumps({
+                "ts": response["lastRun"],
+                "model": model,
+                "psi": response["maxScore"],
+                "severity": max_sev,
+            }) + "\n")
+    except Exception as e:
+        logger.debug(f"drift history write failed: {e}")
 
     if max_sev == "critical" and auto_retrain:
         try:

@@ -1,119 +1,13 @@
-# ============================================
-# Self-Healing MLOps Platform - All K8s Resources
-# ============================================
-# This single file contains:
-# - 4 CRDs (Custom Resource Definitions)
-# - Namespace + RBAC (ServiceAccount, ClusterRole, ClusterRoleBinding)
-# - MLflow Deployment + Service
-# - Inference Deployment + Service + ConfigMap
-# - API/Operator Deployment + Service
-# - Drift Detection CronJob
+# =========================================================================
+# 🚀 Self-Healing MLOps Platform - Unified Core Workloads
+# =========================================================================
 
----
-# 1. TRAININGJOB CRD
-apiVersion: apiextensions.k8s.io/v1
-kind: CustomResourceDefinition
-metadata:
-  name: trainingjobs.mlops.io
-spec:
-  group: mlops.io
-  scope: Namespaced
-  names:
-    plural: trainingjobs
-    singular: trainingjob
-    kind: TrainingJob
-  versions:
-  - name: v1
-    served: true
-    storage: true
-    subresources:
-      status: {}
-    schema:
-      openAPIV3Schema:
-        type: object
-        x-kubernetes-preserve-unknown-fields: true
-
----
-# 2. MLMODEL CRD
-apiVersion: apiextensions.k8s.io/v1
-kind: CustomResourceDefinition
-metadata:
-  name: mlmodels.mlops.io
-spec:
-  group: mlops.io
-  scope: Namespaced
-  names:
-    plural: mlmodels
-    singular: mlmodel
-    kind: MLModel
-  versions:
-  - name: v1
-    served: true
-    storage: true
-    subresources:
-      status: {}
-    schema:
-      openAPIV3Schema:
-        type: object
-        x-kubernetes-preserve-unknown-fields: true
-
----
-# 3. MODELDEPLOYMENT CRD
-apiVersion: apiextensions.k8s.io/v1
-kind: CustomResourceDefinition
-metadata:
-  name: modeldeployments.mlops.io
-spec:
-  group: mlops.io
-  scope: Namespaced
-  names:
-    plural: modeldeployments
-    singular: modeldeployment
-    kind: ModelDeployment
-  versions:
-  - name: v1
-    served: true
-    storage: true
-    subresources:
-      status: {}
-    schema:
-      openAPIV3Schema:
-        type: object
-        x-kubernetes-preserve-unknown-fields: true
-
----
-# 4. DRIFTDETECTOR CRD
-apiVersion: apiextensions.k8s.io/v1
-kind: CustomResourceDefinition
-metadata:
-  name: driftdetectors.mlops.io
-spec:
-  group: mlops.io
-  scope: Namespaced
-  names:
-    plural: driftdetectors
-    singular: driftdetector
-    kind: DriftDetector
-  versions:
-  - name: v1
-    served: true
-    storage: true
-    subresources:
-      status: {}
-    schema:
-      openAPIV3Schema:
-        type: object
-        x-kubernetes-preserve-unknown-fields: true
-
----
-# 5. NAMESPACE
 apiVersion: v1
 kind: Namespace
 metadata:
   name: mlops
 
 ---
-# 6. SERVICE ACCOUNT (for the operator)
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -121,7 +15,6 @@ metadata:
   namespace: mlops
 
 ---
-# 7. CLUSTER ROLE (full permissions for the operator)
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -132,7 +25,6 @@ rules:
   verbs: ["*"]
 
 ---
-# 8. CLUSTER ROLE BINDING
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -147,7 +39,9 @@ subjects:
   namespace: mlops
 
 ---
-# 9. MLFLOW DEPLOYMENT
+# =========================================================================
+# 📊 MLFLOW ENGINE (STATIC PACKAGED ENTERPRISE DEPLOYMENT)
+# =========================================================================
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -165,21 +59,20 @@ spec:
       labels:
         app: mlflow
     spec:
-      containers:
-      - name: mlflow
-        image: python:3.11-slim
-        command:
-        - sh
-        - -c
-        - "pip install --quiet mlflow==2.16.0 && mlflow server --host 0.0.0.0 --port 5000 --backend-store-uri sqlite:///mlflow/mlflow.db --default-artifact-root /mlflow/artifacts"
-        ports:
-        - containerPort: 5000
-        env:
-        - name: MLFLOW_BACKEND_STORE_URI
-          value: "sqlite:///mlflow/mlflow.db"
+      # ✨ PERMANENT FIX: Bootstraps permissions before launching MLflow application engine
+      initContainers:
+      - name: init-permissions
+        image: busybox:latest
+        command: ["sh", "-c", "chmod -R 777 /mlflow"]
         volumeMounts:
         - name: mlflow-data
           mountPath: /mlflow
+      containers:
+      - name: mlflow
+        image: mlflow:v1
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 5000
         resources:
           requests:
             cpu: 100m
@@ -187,12 +80,16 @@ spec:
           limits:
             cpu: 500m
             memory: 512Mi
+        volumeMounts:
+        - name: mlflow-data
+          mountPath: /mlflow
       volumes:
       - name: mlflow-data
-        emptyDir: {}
+        hostPath:
+          path: /tmp/mlops-shared-data/mlflow
+          type: DirectoryOrCreate
 
 ---
-# 10. MLFLOW SERVICE
 apiVersion: v1
 kind: Service
 metadata:
@@ -206,7 +103,9 @@ spec:
     targetPort: 5000
 
 ---
-# 11. INFERENCE DEPLOYMENT (churn + iris)
+# =========================================================================
+# 🎯 INFERENCE SERVING ENGINE
+# =========================================================================
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -230,9 +129,17 @@ spec:
         imagePullPolicy: Never
         ports:
         - containerPort: 8080
-        volumeMounts:
-        - name: models
-          mountPath: /models
+        env:
+        - name: DB_HOST
+          value: postgres
+        - name: DB_PORT
+          value: "5432"
+        - name: DB_NAME
+          value: mlops_metadata
+        - name: DB_USER
+          value: mlops_user
+        - name: DB_PASS
+          value: mlops_password
         resources:
           requests:
             cpu: 100m
@@ -240,13 +147,22 @@ spec:
           limits:
             cpu: 500m
             memory: 256Mi
+        volumeMounts:
+        - name: models
+          mountPath: /models
+        - name: data
+          mountPath: /data
       volumes:
       - name: models
         hostPath:
           path: /tmp/mlops-shared-data
           type: DirectoryOrCreate
+      - name: data
+        hostPath:
+          path: /tmp/mlops-shared-data
+          type: DirectoryOrCreate
+
 ---
-# 12. INFERENCE SERVICE
 apiVersion: v1
 kind: Service
 metadata:
@@ -260,20 +176,9 @@ spec:
     targetPort: 8080
 
 ---
-# 13. CONFIG MAP (holds the ONNX models)
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: churn-models
-  namespace: mlops
-data:
-  churn.onnx: |
-    placeholder - will be populated by deploy.sh
-  iris.onnx: |
-    placeholder - will be populated by deploy.sh
-
----
-# 14. API + OPERATOR DEPLOYMENT
+# =========================================================================
+# ⚙️ MLOps WORKSPACE CONTROL PANEL + KOPF ORCHESTRATOR
+# =========================================================================
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -301,11 +206,20 @@ spec:
         env:
         - name: PYTHONPATH
           value: /app
-        volumeMounts:
-        - name: data
-          mountPath: /data
-        - name: artifacts
-          mountPath: /app/artifacts
+        - name: DB_HOST
+          value: postgres
+        - name: DB_PORT
+          value: "5432"
+        - name: DB_NAME
+          value: mlops_metadata
+        - name: DB_USER
+          value: mlops_user
+        - name: DB_PASS
+          value: mlops_password
+        - name: MLFLOW_TRACKING_URI
+          value: http://mlflow:5000
+        - name: OPERATOR_NAMESPACE
+          value: mlops
         resources:
           requests:
             cpu: 100m
@@ -313,6 +227,11 @@ spec:
           limits:
             cpu: 500m
             memory: 512Mi
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        - name: artifacts
+          mountPath: /app/artifacts
       volumes:
       - name: data
         hostPath:
@@ -322,8 +241,8 @@ spec:
         hostPath:
           path: /tmp/mlops-shared-data
           type: DirectoryOrCreate
+
 ---
-# 15. API + OPERATOR SERVICE
 apiVersion: v1
 kind: Service
 metadata:
@@ -337,7 +256,9 @@ spec:
     targetPort: 8000
 
 ---
-# 16. DRIFT DETECTION CRONJOB (runs every 5 minutes)
+# =========================================================================
+# 🔍 LIVE STATISTICAL DRIFT CHECKER
+# =========================================================================
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -355,11 +276,22 @@ spec:
           - name: checker
             image: mlops-api:v1
             imagePullPolicy: Never
+            env:
+            - name: DB_HOST
+              value: postgres
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_NAME
+              value: mlops_metadata
+            - name: DB_USER
+              value: mlops_user
+            - name: DB_PASS
+              value: mlops_password
             command:
             - python
             - /app/plat_operator/operator_drift.py
             - /data/churn-baseline.pkl
-            - /data/drift/churn-current.csv
+            - /data/drift
             - "0.1"
             - "0.25"
             volumeMounts:
@@ -367,6 +299,58 @@ spec:
               mountPath: /data
           volumes:
           - name: data
-            hostPath:                  # Updated from emptyDir to hostPath
+            hostPath:
               path: /tmp/mlops-shared-data
               type: DirectoryOrCreate
+---
+apiVersion: mlops.io/v1
+kind: ModelDeployment
+metadata:
+  name: churn-deployment
+  namespace: mlops
+spec:
+  modelName: churn
+  activeVersion: "v1.0.0"
+  canaryVersion: "v1.3.0"
+  canaryTrafficPercent: 10
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: mlops
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:13
+        env:
+        - name: POSTGRES_USER
+          value: mlops_user
+        - name: POSTGRES_PASSWORD
+          value: mlops_password
+        - name: POSTGRES_DB
+          value: mlops_metadata
+        ports:
+        - containerPort: 5432
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: mlops
+spec:
+  selector:
+    app: postgres
+  ports:
+  - port: 5432
+    targetPort: 5432
