@@ -1,0 +1,8 @@
+apiVersion: mlops.io/v1
+kind: TrainingJob
+metadata:
+  name: platform-success-run
+  namespace: mlops
+spec:
+  modelName: churn
+  targetVersion: "2.0.0"

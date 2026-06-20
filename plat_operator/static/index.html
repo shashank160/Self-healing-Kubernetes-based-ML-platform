@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Self-Healing MLOps Platform</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; padding: 20px; }
+h1 { color: #60a5fa; margin-bottom: 4px; }
+.sub { color: #94a3b8; font-size: 14px; margin-bottom: 20px; }
+.card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+h2 { color: #cbd5e1; font-size: 14px; text-transform: uppercase; margin-bottom: 12px; }
+.metric { font-size: 32px; font-weight: 600; margin: 8px 0; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; margin: 2px; }
+.ok { background: #064e3b; color: #6ee7b7; }
+.warn { background: #78350f; color: #fcd34d; }
+.crit { background: #7f1d1d; color: #fca5a5; }
+.info { background: #1e3a8a; color: #93c5fd; }
+button { background: #2563eb; color: white; border: none; padding: 8px 16px; border-radius: 4px; cursor: pointer; margin: 4px; font-size: 13px; }
+button:hover { background: #1d4ed8; }
+button.red { background: #dc2626; } button.red:hover { background: #b91c1c; }
+button.green { background: #16a34a; } button.green:hover { background: #15803d; }
+button.purple { background: #7c3aed; } button.purple:hover { background: #6d28d9; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid #334155; }
+th { color: #94a3b8; font-size: 11px; text-transform: uppercase; }
+.tabs { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid #334155; flex-wrap: wrap; }
+.tab { padding: 8px 16px; cursor: pointer; border-bottom: 2px solid transparent; }
+.tab.active { border-bottom-color: #3b82f6; color: #60a5fa; }
+pre { background: #020617; padding: 8px; border-radius: 4px; font-size: 11px; overflow-x: auto; max-height: 250px; margin-top: 8px; }
+select { background: #334155; color: #e2e8f0; padding: 6px; border-radius: 4px; border: 1px solid #475569; }
+input[type=file] { background: #334155; color: #e2e8f0; padding: 5px; border-radius: 4px; border: 1px solid #475569; }
+</style>
+</head>
+<body>
+
+    <h1>🚀 Self-Healing Kubernetes MLOps Platform</h1>
+    <p class="sub">Multi-model · MLflow Tracking · Real drift detection · Auto-retrain · Self-healing rollback</p>
+    
+    <div class="tabs">
+        <div id="tab-overview" class="tab active" onclick="switchTab('overview')">Overview</div>
+        <div id="tab-models" class="tab" onclick="switchTab('models')">Models</div>
+        <div id="tab-deployments" class="tab" onclick="switchTab('deployments')">Deployments</div>
+        <div id="tab-drift" class="tab" onclick="switchTab('drift')">Drift</div>
+        <div id="tab-training" class="tab" onclick="switchTab('training')">Training</div>
+        <div id="tab-datasets" class="tab" onclick="switchTab('datasets')">Datasets</div>
+        <div id="tab-experiments" class="tab" onclick="switchTab('experiments')">MLflow</div>
+        <div id="tab-lineage" class="tab" onclick="switchTab('lineage')">Lineage</div>
+        <div id="tab-ab" class="tab" onclick="switchTab('ab')">A/B Tests</div>
+    </div>
+
+    <div id="view-overview" class="view-panel">
+        <div class="grid">
+            <div class="card">
+                <h2>Models Registered</h2>
+                <div class="metric" id="overview-model-count">0</div>
+                <div id="overview-models-list"></div>
+            </div>
+            <div class="card">
+                <h2>Active Deployments</h2>
+                <div id="overview-deployments-list"></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="view-models" class="view-panel" style="display:none;">
+        <div class="card">
+            <h2>All Registered Models</h2>
+            <table>
+                <thead>
+                    <tr><th>Name</th><th>Version</th><th>Framework</th><th>Accuracy</th><th>Stage</th><th>MLflow Run</th></tr>
+                </thead>
+                <tbody id="models-table-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div id="view-deployments" class="view-panel" style="display:none;">
+        <div class="card">
+            <h2>Deployment Infrastructure Status</h2>
+            <table>
+                <thead>
+                    <tr><th>Model</th><th>Active Version</th><th>Canary Version</th><th>Traffic</th><th>Phase</th></tr>
+                </thead>
+                <tbody id="deployments-table-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div id="view-drift" class="view-panel" style="display:none;">
+        <div class="card">
+            <h2>Inject Drift Vector Anomaly</h2>
+            <button class="red" onclick="injectDrift()">Inject High Churn Drift</button>
+        </div>
+        <div class="grid">
+            <div class="card">
+                <h2>Drift Alert Status (churn)</h2>
+                <div class="metric" id="drift-status-label">LOADING...</div>
+                <div style="font-size: 12px; color: #94a3b8;" id="drift-score-label">Max PSI: 0.0000</div>
+            </div>
+            <div class="card">
+                <h2>Statistical Telemetry Matrix</h2>
+                <table>
+                    <thead>
+                        <tr><th>Feature</th><th>PSI Metric</th><th>KS Stat</th><th>JS Divergence</th><th>Status</th></tr>
+                    </thead>
+                    <tbody id="drift-table-body"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div id="view-training" class="view-panel" style="display:none;">
+        <div class="card">
+            <h2>Retraining Schedule Trigger</h2>
+            <button class="purple" onclick="triggerRetrain()">Force Retrain Cycle</button>
+        </div>
+        <div class="card">
+            <h2>Training History Loops</h2>
+            <table>
+                <thead><tr><th>Job Name</th><th>Model</th><th>Target</th><th>Trigger</th><th>Phase</th></tr></thead>
+                <tbody id="training-table-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div id="view-datasets" class="view-panel" style="display:none;">
+        <div class="card">
+            <h2>Upload Custom Baseline / Traffic Dataset</h2>
+            <p style="font-size: 13px; color: #94a3b8; margin-bottom: 12px;">
+                Upload a custom production telemetry CSV file to evaluate real-time data distribution matrices.
+            </p>
+            <div style="margin-bottom: 12px;">
+                <label>Model target: 
+                    <select id="dataset-model-select">
+                        <option value="churn">churn-customer-prediction</option>
+                        <option value="iris">iris-classification-v1</option>
+                    </select>
+                </label>
+                <input type="file" id="dataset-file-input" accept=".csv" style="margin-left: 10px;" />
+                <button class="green" onclick="uploadDatasetFile()">Upload to Cluster Space</button>
+            </div>
+            <pre id="dataset-upload-status" style="display:none;"></pre>
+        </div>
+    </div>
+
+    <div id="view-experiments" class="view-panel" style="display:none;">
+        <div class="card">
+            <h2>Recent MLflow Runs Log</h2>
+            <table>
+                <thead><tr><th>Run ID</th><th>Status</th></tr></thead>
+                <tbody id="mlflow-table-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div id="view-lineage" class="view-panel" style="display:none;">
+        <div class="card">
+            <h2>Model Lineage Track Graphs</h2>
+            <table>
+                <thead><tr><th>Experiment Run</th><th>Deployment</th><th>Target Version</th></tr></thead>
+                <tbody id="lineage-table-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div id="view-ab" class="view-panel" style="display:none;">
+        <div class="card">
+            <h2>A/B Canary Test Logs</h2>
+            <table>
+                <thead><tr><th>Experiment Name</th><th>Current Phase</th><th>Winner Selection</th></tr></thead>
+                <tbody id="ab-table-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+<script>
+function switchTab(tabName) {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.view-panel').forEach(v => v.style.display = 'none');
+    
+    document.getElementById('tab-' + tabName).classList.add('active');
+    document.getElementById('view-' + tabName).style.display = 'block';
+    
+    loadPanelData(tabName);
+}
+
+async function loadPanelData(panel) {
+    if (panel === 'overview') {
+        const m = await fetch('/api/models').then(r => r.json());
+        const d = await fetch('/api/deployments').then(r => r.json());
+        
+        document.getElementById('overview-model-count').innerText = m.models?.length || 0;
+        document.getElementById('overview-models-list').innerHTML = (m.models || []).map(x => `
+            <div style="margin-top:4px;"><span class="badge info">${x.name}</span> v${x.version} · ${(x.accuracy * 100).toFixed(1)}%</div>
+        `).join('');
+        document.getElementById('overview-deployments-list').innerHTML = (d.deployments || []).map(x => `
+            <div style="margin-bottom:4px;"><strong>${x.modelName}</strong>: v${x.activeVersion} <span class="badge ok">${x.phase}</span></div>
+        `).join('');
+    }
+    
+    if (panel === 'models') {
+        const data = await fetch('/api/models').then(r => r.json());
+        document.getElementById('models-table-body').innerHTML = (data.models || []).map(m => `
+            <tr><td>${m.name}</td><td>v${m.version}</td><td>${m.framework}</td><td>${(m.accuracy * 100).toFixed(1)}%</td><td><span class="badge ok">${m.stage}</span></td><td>${m.mlflowRunId || '—'}</td></tr>
+        `).join('');
+    }
+    
+    if (panel === 'deployments') {
+        const data = await fetch('/api/deployments').then(r => r.json());
+        document.getElementById('deployments-table-body').innerHTML = (data.deployments || []).map(d => `
+            <tr><td><strong>${d.modelName}</strong></td><td>v${d.activeVersion}</td><td>${d.canaryVersion || '—'}</td><td>${d.canaryTrafficPercent || 0}%</td><td><span class="badge ok">${d.phase}</span></td></tr>
+        `).join('');
+    }
+    
+    if (panel === 'drift') {
+        const data = await fetch('/api/drift').then(r => r.json());
+        const m = data.churn || { features: {}, maxSeverity: 'none', maxScore: 0 };
+        
+        document.getElementById('drift-status-label').innerText = (m.maxSeverity || 'none').toUpperCase();
+        document.getElementById('drift-status-label').style.color = m.maxSeverity === 'critical' ? '#fca5a5' : '#6ee7b7';
+        document.getElementById('drift-score-label').innerText = `Max PSI: ${m.maxScore?.toFixed(4) || '0.0000'}`;
+        
+        document.getElementById('drift-table-body').innerHTML = Object.entries(m.features || {}).map(([k, v]) => `
+            <tr>
+                <td><strong>${k}</strong></td>
+                <td>${v.psi.toFixed(4)}</td>
+                <td>${v.ks_stat.toFixed(4)}</td>
+                <td><span style="color:#60a5fa; font-weight:600;">${v.js_div?.toFixed(4) || '—'}</span></td>
+                <td><span class="badge crit">${v.severity.toUpperCase()}</span></td>
+            </tr>
+        `).join('');
+    }
+
+    if (panel === 'training') {
+        const data = await fetch('/api/trainingjobs').then(r => r.json());
+        document.getElementById('training-table-body').innerHTML = (data.jobs || []).map(j => `
+            <tr><td>${j.name.slice(0,20)}...</td><td>${j.modelName}</td><td>v${j.targetVersion}</td><td><span class="badge info">${j.triggeredBy}</span></td><td><span class="badge ok">${j.phase}</span></td></tr>
+        `).join('');
+    }
+
+    if (panel === 'experiments') {
+        const data = await fetch('/api/mlflow/runs?limit=10').then(r => r.json());
+        document.getElementById('mlflow-table-body').innerHTML = (data.runs || []).map(r => `
+            <tr><td><code>${r.info.run_id}</code></td><td><span class="badge ok">${r.info.status}</span></td></tr>
+        `).join('');
+    }
+
+    if (panel === 'lineage') {
+        const data = await fetch('/api/lineage').then(r => r.json());
+        document.getElementById('lineage-table-body').innerHTML = (data.edges || []).map(e => `
+            <tr><td>${e.experiment || '—'}</td><td><strong>${e.deployment}</strong></td><td>v${e.version}</td></tr>
+        `).join('');
+    }
+
+    if (panel === 'ab') {
+        const data = await fetch('/api/ab-experiments').then(r => r.json());
+        document.getElementById('ab-table-body').innerHTML = (data || []).map(x => `
+            <tr><td><strong>${x.name}</strong></td><td><span class="badge info">${x.phase}</span></td><td>${x.winner || '—'}</td></tr>
+        `).join('');
+    }
+}
+
+async function injectDrift() {
+    await fetch('/api/dataset/inject-drift?model=churn&severity=high', { method: 'POST' });
+    alert('High-severity drift metrics loaded.');
+    loadPanelData('drift');
+}
+
+async function triggerRetrain() {
+    await fetch('/api/retrain?model=churn&combined=true', { method: 'POST' });
+    alert('Retraining engine triggered manually.');
+    loadPanelData('training');
+}
+
+async function uploadDatasetFile() {
+    const model = document.getElementById('dataset-model-select').value;
+    const fileInput = document.getElementById('dataset-file-input');
+    const statusPre = document.getElementById('dataset-upload-status');
+    
+    if (!fileInput.files[0]) {
+        alert('Please select a CSV dataset file first.');
+        return;
+    }
+    
+    const formData = new FormData();
+    formData.append('file', fileInput.files[0]);
+    
+    statusPre.style.display = 'block';
+    statusPre.innerText = 'Uploading dataset context to API endpoint...';
+    
+    try {
+        const r = await fetch(`/api/dataset/upload?model=${model}`, { method: 'POST', body: formData });
+        const data = await r.json();
+        statusPre.innerText = JSON.stringify(data, null, 2);
+    } catch (err) {
+        statusPre.innerText = 'Upload Error: ' + err.message;
+    }
+}
+
+// Initial pull on start
+loadPanelData('overview');
+</script>
+</body>
+</html>

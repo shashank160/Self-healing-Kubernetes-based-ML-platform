@@ -1,0 +1,12 @@
+apiVersion: mlops.io/v1
+kind: DriftDetector
+metadata:
+  name: churn-drift
+  namespace: mlops
+spec:
+  modelName: churn
+  updateInterval: 60s
+  thresholds:
+    warning: 0.1
+    critical: 0.25
+  baselinePath: /data/churn-baseline.pkl

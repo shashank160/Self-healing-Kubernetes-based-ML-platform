@@ -1,0 +1,11 @@
+replicaCount: 1
+imagePullPolicy: Never
+
+inference:
+  image: churn-inference:v1
+  minReplicas: 1
+  maxReplicas: 4
+
+operator:
+  image: mlops-api:v1
+  schedule: "*/5 * * * *"
